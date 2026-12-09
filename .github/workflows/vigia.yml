@@ -1,0 +1,56 @@
+name: Vigia do app
+
+# Confere de 10 em 10 minutos se o app, o banco e a Luana respondem.
+# Se algo cair: abre um "issue" aqui (o GitHub manda e-mail para o dono).
+# Quando voltar: fecha o issue sozinho, com um comentário.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+jobs:
+  vigiar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Conferir
+        id: conferir
+        run: |
+          falhas=""
+          check () { # nome url codigos-aceitos
+            c=$(curl -s -o /dev/null -w "%{http_code}" --max-time 20 "$2" || echo 000)
+            if ! echo " $3 " | grep -q " $c "; then
+              c2=$(sleep 30; curl -s -o /dev/null -w "%{http_code}" --max-time 20 "$2" || echo 000)
+              if ! echo " $3 " | grep -q " $c2 "; then falhas="$falhas\n- **$1**: respondeu $c e depois $c2"; fi
+            fi
+            echo "$1 -> $c"
+          }
+          check "App (site)" "https://sweet-speculoos-c870cf.netlify.app/" "200"
+          # Banco: sem login a resposta certa é 401, rápido. Travado = 5xx ou demora.
+          check "Banco de dados (Supabase)" "https://jzxhejqokcjyxxklnnza.supabase.co/rest/v1/" "401"
+          check "Login (Supabase Auth)" "https://jzxhejqokcjyxxklnnza.supabase.co/auth/v1/health" "200 401"
+          check "Luana (Railway)" "https://capital-voice-agent1-production.up.railway.app/health" "200"
+          { echo "falhas<<FIM"; printf "%b" "$falhas"; echo; echo "FIM"; } >> "$GITHUB_OUTPUT"
+
+      - name: Avisar ou fechar aviso
+        uses: actions/github-script@v7
+        env:
+          FALHAS: ${{ steps.conferir.outputs.falhas }}
+        with:
+          script: |
+            const falhas = (process.env.FALHAS || '').trim();
+            const { data: abertos } = await github.rest.issues.listForRepo({ ...context.repo, state: 'open', labels: 'app-fora-do-ar' });
+            if (falhas) {
+              if (abertos.length === 0) {
+                await github.rest.issues.create({ ...context.repo, title: '🔴 App com problema', labels: ['app-fora-do-ar'],
+                  body: `Algo parou de responder:\n${falhas}\n\nSe for o **Banco de dados**: Supabase › Settings › General › **Restart project**.` });
+              }
+            } else {
+              for (const i of abertos) {
+                await github.rest.issues.createComment({ ...context.repo, issue_number: i.number, body: '🟢 Voltou a responder.' });
+                await github.rest.issues.update({ ...context.repo, issue_number: i.number, state: 'closed' });
+              }
+            }
